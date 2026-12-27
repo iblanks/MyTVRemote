@@ -1,13 +1,10 @@
-name: 打包 iOS 测试安装包
+name: 打包未签名 iOS 安装包
 
 on:
   workflow_dispatch:
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-
 jobs:
-  ios-ipa:
+  build-unsigned-ipa:
     runs-on: macos-latest
     timeout-minutes: 90
 
@@ -31,58 +28,54 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: 查看 Xcode
-        run: |
-          set -e
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-
-      - name: 安装工具并初始化 iOS 工程
+      - name: 安装依赖并生成 iOS 工程
         run: |
           set -e
           npm ci
           cargo install tauri-cli --version "^2" --locked
-          cargo tauri info
           cargo tauri ios init
 
-      - name: 构建 iOS
+      - name: 构建并打包未签名 IPA
         run: |
           set -e
-          cargo tauri ios build
+          project="src-tauri/gen/apple/sony-tv-remote.xcodeproj"
 
-      - name: 查找和打包 IPA
-        run: |
-          set -e
-          ios_dir="src-tauri/gen/apple"
-
-          if [ ! -d "$ios_dir" ]; then
-            echo "未找到 iOS 工程目录：$ios_dir"
+          if [ ! -d "$project" ]; then
+            echo "未找到项目：$project"
             exit 1
           fi
 
-          app_path="$(
-            find "$ios_dir/build" \
-              -type d -name "*.app" \
-              -not -path "*/Build/Intermediates.noindex/*" \
-              -print -quit
-          )"
+          xcodebuild archive \
+            -project "$project" \
+            -scheme "sony-tv-remote_iOS" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/sony-tv-remote.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
-          if [ -z "$app_path" ]; then
-            echo "未找到 .app，请查看上一步的 iOS 构建日志。"
-            exit 1
-          fi
+          app_path="$PWD/build/archive-products/sony-tv-remote.app"
+          rm -rf "$PWD/build/archive-products"
+          mkdir -p "$PWD/build/archive-products"
 
-          echo "找到应用：$app_path"
+          cp -R \
+            "$PWD/build/sony-tv-remote.xcarchive/Products/Applications/sony-tv-remote.app" \
+            "$app_path"
 
-          payload_dir="build/unsigned/Payload"
-          rm -rf build/unsigned
-          mkdir -p "$payload_dir"
-          cp -R "$app_path" "$payload_dir/"
+          codesign --remove-signature "$app_path" || true
+
+          ios_dir="$PWD/build/unsigned-ipa/Payload"
+          rm -rf "$PWD/build/unsigned-ipa"
+          mkdir -p "$ios_dir"
+          cp -R "$app_path" "$ios_dir/"
 
           (
-            cd build/unsigned
-            zip -r ../MyTVRemote-未签名.ipa Payload
+            cd "$PWD/build/unsigned-ipa"
+            zip -r "$PWD/build/MyTVRemote-未签名.ipa" Payload
           )
+
+          test -f "$PWD/build/MyTVRemote-未签名.ipa"
 
       - name: 上传未签名 IPA
         uses: actions/upload-artifact@v4
